@@ -33,6 +33,7 @@ import org.bukkit.inventory.ItemStack;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 
 public class ImprovementForge extends SlimefunItem implements EnergyNetComponent {
@@ -42,8 +43,9 @@ public class ImprovementForge extends SlimefunItem implements EnergyNetComponent
     public static final int ENERGY_CONSUMPTION = 128;
     public static final int CAPACITY = 512;
 
-    public static Map<Block, MachineRecipe> processing = new HashMap<>();
-    public static Map<Block, Integer> progress = new HashMap<>();
+    public static Map<Block, MachineRecipe> processing = new ConcurrentHashMap<>();
+    public static Map<Block, Integer> progress = new ConcurrentHashMap<>();
+    private static final MachineProcessStore PROCESS_STORE = new MachineProcessStore(processing, progress);
 
     public static final Material[][] tools = {
             {Material.WOODEN_SWORD, Material.WOODEN_SHOVEL, Material.WOODEN_PICKAXE, Material.WOODEN_AXE, Material.WOODEN_HOE, Material.WOODEN_SHOVEL, Material.LEATHER_BOOTS, Material.LEATHER_LEGGINGS, Material.LEATHER_CHESTPLATE, Material.LEATHER_HELMET},
@@ -141,7 +143,7 @@ public class ImprovementForge extends SlimefunItem implements EnergyNetComponent
 
     @Nullable
     public MachineRecipe getProcessing(@Nonnull Block b) {
-        return processing.get(b);
+        return PROCESS_STORE.getProcessing(b);
     }
 
     public boolean isProcessing(@Nonnull Block b) {
@@ -160,6 +162,8 @@ public class ImprovementForge extends SlimefunItem implements EnergyNetComponent
                     inv.dropItems(b.getLocation(), getOutputSlots());
                     inv.dropItems(b.getLocation(), getInputSlots());
                 }
+
+                drops.addAll(PROCESS_STORE.claimForBreak(b));
             }
         };
     }
@@ -182,12 +186,16 @@ public class ImprovementForge extends SlimefunItem implements EnergyNetComponent
 
     protected void tick(@Nonnull Block b) {
         BlockMenu inv = BlockStorage.getInventory(b);
+        if (inv == null) {
+            return;
+        }
 
-        if (isProcessing(b)) {
-            int timeleft = progress.get(b);
+        MachineRecipe active = PROCESS_STORE.getProcessing(b);
+        if (active != null) {
+            int timeleft = PROCESS_STORE.getTimeLeft(b);
 
             if (timeleft > 0) {
-                ChestMenuUtils.updateProgressbar(inv, 22, timeleft, processing.get(b).getTicks(), getProgressBar());
+                ChestMenuUtils.updateProgressbar(inv, 22, timeleft, active.getTicks(), getProgressBar());
 
                 if (isChargeable()) {
                     if (getCharge(b.getLocation()) < getEnergyConsumption()) {
@@ -196,25 +204,28 @@ public class ImprovementForge extends SlimefunItem implements EnergyNetComponent
 
                     removeCharge(b.getLocation(), getEnergyConsumption());
                 }
-                progress.put(b, timeleft - 1);
+                PROCESS_STORE.setTimeLeft(b, timeleft - 1);
             }
             else {
-                inv.replaceExistingItem(22, new CustomItemStack(Material.BLACK_STAINED_GLASS_PANE, " "));
-
-                for (ItemStack output : processing.get(b).getOutput()) {
-                    inv.pushItem(output.clone(), getOutputSlots());
+                if (!MachineProcessStore.fitsAll(inv, active.getOutput(), getOutputSlots())) {
+                    return;
+                }
+                if (!PROCESS_STORE.complete(b, active)) {
+                    return;
                 }
 
-                progress.remove(b);
-                processing.remove(b);
+                inv.replaceExistingItem(22, new CustomItemStack(Material.BLACK_STAINED_GLASS_PANE, " "));
+
+                for (ItemStack output : active.getOutput()) {
+                    inv.pushItem(output.clone(), getOutputSlots());
+                }
             }
         }
         else {
             MachineRecipe next = findNextRecipe(inv);
 
             if (next != null) {
-                processing.put(b, next);
-                progress.put(b, next.getTicks());
+                PROCESS_STORE.start(b, next);
             }
         }
     }

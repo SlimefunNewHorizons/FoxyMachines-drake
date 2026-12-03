@@ -37,6 +37,7 @@ import org.bukkit.persistence.PersistentDataType;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 
 public class ElectricGoldRefinery extends SlimefunItem implements EnergyNetComponent {
@@ -48,8 +49,9 @@ public class ElectricGoldRefinery extends SlimefunItem implements EnergyNetCompo
     public static final int ENERGY_CONSUMPTION = 36;
     public static final int CAPACITY = 512;
 
-    public static Map<Block, MachineRecipe> processing = new HashMap<>();
-    public static Map<Block, Integer> progress = new HashMap<>();
+    public static Map<Block, MachineRecipe> processing = new ConcurrentHashMap<>();
+    public static Map<Block, Integer> progress = new ConcurrentHashMap<>();
+    private static final MachineProcessStore PROCESS_STORE = new MachineProcessStore(processing, progress);
 
     public ElectricGoldRefinery() {
         super(Items.MACHINES_ITEM_GROUP, Items.ELECTRIC_GOLD_REFINERY, RecipeType.ENHANCED_CRAFTING_TABLE, new ItemStack[] {
@@ -175,7 +177,7 @@ public class ElectricGoldRefinery extends SlimefunItem implements EnergyNetCompo
     }
 
     public MachineRecipe getProcessing(Block b) {
-        return processing.get(b);
+        return PROCESS_STORE.getProcessing(b);
     }
 
     public boolean isProcessing(Block b) {
@@ -193,6 +195,8 @@ public class ElectricGoldRefinery extends SlimefunItem implements EnergyNetCompo
                     inv.dropItems(b.getLocation(), getOutputSlots());
                     inv.dropItems(b.getLocation(), getInputSlots());
                 }
+
+                drops.addAll(PROCESS_STORE.claimForBreak(b));
             }
         };
     }
@@ -215,12 +219,16 @@ public class ElectricGoldRefinery extends SlimefunItem implements EnergyNetCompo
 
     protected void tick(@Nonnull Block b) {
         BlockMenu inv = BlockStorage.getInventory(b);
+        if (inv == null) {
+            return;
+        }
 
-        if (isProcessing(b)) {
-            int timeleft = progress.get(b);
+        MachineRecipe active = PROCESS_STORE.getProcessing(b);
+        if (active != null) {
+            int timeleft = PROCESS_STORE.getTimeLeft(b);
 
             if (timeleft > 0) {
-                ChestMenuUtils.updateProgressbar(inv, 23, timeleft, processing.get(b).getTicks(), getProgressBar());
+                ChestMenuUtils.updateProgressbar(inv, 23, timeleft, active.getTicks(), getProgressBar());
 
                 if (isChargeable()) {
                     if (getCharge(b.getLocation()) < getEnergyConsumption()) {
@@ -229,25 +237,28 @@ public class ElectricGoldRefinery extends SlimefunItem implements EnergyNetCompo
 
                     removeCharge(b.getLocation(), getEnergyConsumption());
                 }
-                progress.put(b, timeleft - 1);
+                PROCESS_STORE.setTimeLeft(b, timeleft - 1);
             }
             else {
-                inv.replaceExistingItem(23, new CustomItemStack(Material.BLACK_STAINED_GLASS_PANE, " "));
-
-                for (ItemStack output : processing.get(b).getOutput()) {
-                    inv.pushItem(output.clone(), getOutputSlots());
+                if (!MachineProcessStore.fitsAll(inv, active.getOutput(), getOutputSlots())) {
+                    return;
+                }
+                if (!PROCESS_STORE.complete(b, active)) {
+                    return;
                 }
 
-                progress.remove(b);
-                processing.remove(b);
+                inv.replaceExistingItem(23, new CustomItemStack(Material.BLACK_STAINED_GLASS_PANE, " "));
+
+                for (ItemStack output : active.getOutput()) {
+                    inv.pushItem(output.clone(), getOutputSlots());
+                }
             }
         }
         else {
             MachineRecipe next = findNextRecipe(inv, BlockStorage.getLocationInfo(b.getLocation(), "gold_recipe"));
 
             if (next != null) {
-                processing.put(b, next);
-                progress.put(b, next.getTicks());
+                PROCESS_STORE.start(b, next);
             }
         }
     }
